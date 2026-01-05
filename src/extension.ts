@@ -30,7 +30,6 @@ function log(message: string): void {
 export function activate(context: vscode.ExtensionContext) {
     // 创建日志输出通道
     outputChannel = vscode.window.createOutputChannel('Telegram');
-    outputChannel.show(true);  // 自动显示输出面板
 
     log('=== Telegram Messenger 插件激活 ===');
 
@@ -188,11 +187,21 @@ async function restoreLastChat(context: vscode.ExtensionContext) {
     const lastChatId = context.globalState.get<string>(LAST_CHAT_ID_KEY);
     const lastChatName = context.globalState.get<string>(LAST_CHAT_NAME_KEY);
 
+    log(`恢复上次对话: ID=${lastChatId}, Name=${lastChatName}`);
+
     if (lastChatId && lastChatName) {
-        console.log('Restoring last chat:', lastChatName);
+        log(`找到上次对话: ${lastChatName}`);
+
+        // 先设置当前对话
         statusBarMessenger?.setCurrentChat(lastChatId, lastChatName);
+
+        // 然后加载该对话的消息
+        await telegramService?.loadMessagesForChat(lastChatId);
+
+        // 刷新显示
+        statusBarMessenger?.init();
     } else {
-        console.log('No last chat found, showing select prompt');
+        log('未找到上次对话，显示选择提示');
         statusBarMessenger?.showSelectChat();
     }
 }
