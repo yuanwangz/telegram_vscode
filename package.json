@@ -1,0 +1,83 @@
+{
+  "name": "telegram-vscode",
+  "displayName": "Telegram for VSCode",
+  "description": "在 VSCode 中收发 Telegram 消息",
+  "version": "0.1.0",
+  "publisher": "yuanwan",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/yuanwan/telegram-vscode"
+  },
+  "engines": {
+    "vscode": "^1.85.0"
+  },
+  "categories": [
+    "Other"
+  ],
+  "activationEvents": [
+    "onStartupFinished"
+  ],
+  "main": "./dist/extension.js",
+  "contributes": {
+    "commands": [
+      {
+        "command": "telegram.login",
+        "title": "Telegram: 登录"
+      },
+      {
+        "command": "telegram.logout",
+        "title": "Telegram: 退出登录"
+      },
+      {
+        "command": "telegram.openPanel",
+        "title": "Telegram: 选择对话"
+      },
+      {
+        "command": "telegram.toggleHide",
+        "title": "Telegram: 隐藏/显示消息"
+      }
+    ],
+    "keybindings": [
+      {
+        "command": "telegram.openPanel",
+        "key": "ctrl+shift+t",
+        "mac": "cmd+shift+t"
+      },
+      {
+        "command": "telegram.toggleHide",
+        "key": "ctrl+shift+h",
+        "mac": "cmd+shift+h"
+      }
+    ],
+    "configuration": {
+      "title": "Telegram",
+      "properties": {
+        "telegram.apiId": {
+          "type": "string",
+          "default": "",
+          "description": "Telegram API ID (从 my.telegram.org 获取)"
+        },
+        "telegram.apiHash": {
+          "type": "string",
+          "default": "",
+          "description": "Telegram API Hash (从 my.telegram.org 获取)"
+        }
+      }
+    }
+  },
+  "scripts": {
+    "vscode:prepublish": "npm run compile",
+    "compile": "node esbuild.mjs",
+    "watch": "node esbuild.mjs --watch",
+    "package": "vsce package"
+  },
+  "devDependencies": {
+    "@types/node": "^20.10.0",
+    "@types/vscode": "^1.85.0",
+    "esbuild": "^0.19.0",
+    "typescript": "^5.3.0"
+  },
+  "dependencies": {
+    "telegram": "^2.19.0"
+  }
+}
