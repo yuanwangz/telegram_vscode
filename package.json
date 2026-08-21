@@ -4,6 +4,7 @@
   "description": "在 VSCode 中收发 Telegram 消息",
   "version": "0.1.0",
   "publisher": "yuanwan",
+  "license": "UNLICENSED",
   "repository": {
     "type": "git",
     "url": "https://github.com/yuanwan/telegram-vscode"
@@ -33,6 +34,18 @@
         "title": "Telegram: 选择对话"
       },
       {
+        "command": "telegram.selectChat",
+        "title": "Telegram: 切换对话"
+      },
+      {
+        "command": "telegram.showHistory",
+        "title": "Telegram: 查看消息历史"
+      },
+      {
+        "command": "telegram.reply",
+        "title": "Telegram: 回复当前对话"
+      },
+      {
         "command": "telegram.toggleHide",
         "title": "Telegram: 隐藏/显示消息"
       }
@@ -40,13 +53,13 @@
     "keybindings": [
       {
         "command": "telegram.openPanel",
-        "key": "ctrl+shift+t",
-        "mac": "cmd+shift+t"
+        "key": "ctrl+alt+t",
+        "mac": "cmd+alt+t"
       },
       {
         "command": "telegram.toggleHide",
-        "key": "ctrl+shift+h",
-        "mac": "cmd+shift+h"
+        "key": "ctrl+alt+h",
+        "mac": "cmd+alt+h"
       }
     ],
     "configuration": {
@@ -68,16 +81,21 @@
   "scripts": {
     "vscode:prepublish": "npm run compile",
     "compile": "node esbuild.mjs",
+    "typecheck": "tsc --noEmit",
     "watch": "node esbuild.mjs --watch",
     "package": "vsce package"
   },
   "devDependencies": {
     "@types/node": "^20.10.0",
     "@types/vscode": "^1.85.0",
-    "esbuild": "^0.19.0",
+    "esbuild": "^0.28.2",
+    "@vscode/vsce": "^3.6.0",
     "typescript": "^5.3.0"
   },
   "dependencies": {
     "telegram": "^2.19.0"
+  },
+  "overrides": {
+    "ip-address": "^10.5.0"
   }
 }

@@ -1,85 +1,56 @@
 /**
  * 状态栏消息模式
- * 在VSCode底部状态栏显示最新消息和操作按钮
+ * 在 VS Code 底部状态栏显示最新消息和操作按钮
  */
 import * as vscode from 'vscode';
 import { TelegramService, ChatMessage, ChatDialog } from '../services/telegramService';
 
+interface ChatQuickPickItem extends vscode.QuickPickItem {
+    chatId: string;
+    chatName: string;
+}
+
 export class StatusBarMessenger {
     private static instance: StatusBarMessenger | undefined;
 
-    // 状态栏项
-    private chatNameItem: vscode.StatusBarItem;      // 当前对话名
-    private messageItem: vscode.StatusBarItem;        // 最新消息
-    private replyItem: vscode.StatusBarItem;          // 回复按钮
-    private hideItem: vscode.StatusBarItem;           // 隐藏按钮
-
-    private telegramService: TelegramService;
+    private readonly chatNameItem: vscode.StatusBarItem;
+    private readonly messageItem: vscode.StatusBarItem;
+    private readonly replyItem: vscode.StatusBarItem;
+    private readonly hideItem: vscode.StatusBarItem;
+    private readonly telegramService: TelegramService;
     private currentChatId: string | undefined;
-    private currentChatName: string = '';
-    private isHidden: boolean = false;                // 是否隐藏消息内容
+    private currentChatName = '';
+    private isHidden = false;
 
     private constructor(telegramService: TelegramService, context: vscode.ExtensionContext) {
         this.telegramService = telegramService;
 
-        // 创建状态栏项（从左到右排列）
-        // 对话选择器
-        this.chatNameItem = vscode.window.createStatusBarItem(
-            vscode.StatusBarAlignment.Left,
-            1000
-        );
+        this.chatNameItem = vscode.window.createStatusBarItem(vscode.StatusBarAlignment.Left, 1000);
         this.chatNameItem.command = 'telegram.selectChat';
-        this.chatNameItem.tooltip = '点击切换对话';
-        this.chatNameItem.text = '$(comment-discussion) 点击登录';
         this.chatNameItem.show();
 
-        // 最新消息显示
-        this.messageItem = vscode.window.createStatusBarItem(
-            vscode.StatusBarAlignment.Left,
-            999
-        );
+        this.messageItem = vscode.window.createStatusBarItem(vscode.StatusBarAlignment.Left, 999);
         this.messageItem.command = 'telegram.showHistory';
-        this.messageItem.tooltip = '点击查看完整历史';
-        this.messageItem.text = '';
-        this.messageItem.show();
 
-        // 回复按钮
-        this.replyItem = vscode.window.createStatusBarItem(
-            vscode.StatusBarAlignment.Left,
-            997
-        );
+        this.replyItem = vscode.window.createStatusBarItem(vscode.StatusBarAlignment.Left, 997);
         this.replyItem.command = 'telegram.reply';
-        this.replyItem.tooltip = '发送消息';
         this.replyItem.text = '$(reply)';
-        this.replyItem.show();
 
-        // 隐藏按钮
-        this.hideItem = vscode.window.createStatusBarItem(
-            vscode.StatusBarAlignment.Left,
-            996
-        );
+        this.hideItem = vscode.window.createStatusBarItem(vscode.StatusBarAlignment.Left, 996);
         this.hideItem.command = 'telegram.toggleHide';
-        this.hideItem.tooltip = '隐藏/显示消息内容';
         this.hideItem.text = '$(eye)';
-        this.hideItem.show();
 
-        // 监听新消息
-        this.telegramService.onNewMessage(() => {
-            this.updateMessageDisplay();
-        });
-
-        // 添加到订阅
         context.subscriptions.push(
             this.chatNameItem,
             this.messageItem,
             this.replyItem,
-            this.hideItem
+            this.hideItem,
+            this.telegramService.onNewMessage(() => this.updateMessageDisplay()),
         );
+
+        this.showNotConnected();
     }
 
-    /**
-     * 获取或创建实例
-     */
     static getInstance(telegramService: TelegramService, context: vscode.ExtensionContext): StatusBarMessenger {
         if (!StatusBarMessenger.instance) {
             StatusBarMessenger.instance = new StatusBarMessenger(telegramService, context);
@@ -87,160 +58,214 @@ export class StatusBarMessenger {
         return StatusBarMessenger.instance;
     }
 
-    /**
-     * 显示对话选择器 (公共方法)
-     */
-    async showChatPicker(): Promise<void> {
+    async showChatPicker(): Promise<{ id: string; name: string } | undefined> {
         const localDialogs = this.telegramService.getDialogs();
-
-        const items = localDialogs.map(d => ({
-            label: d.name,
-            description: d.unreadCount > 0 ? `${d.unreadCount} 未读` : '',
-            detail: `ID: ${d.id}`,
-            chatId: d.id,
+        const baseItems: ChatQuickPickItem[] = localDialogs.map((dialog) => ({
+            label: dialog.name,
+            description: dialog.unreadCount > 0 ? `${dialog.unreadCount} 条未读` : undefined,
+            detail: '点击打开对话',
+            chatId: dialog.id,
+            chatName: dialog.name,
         }));
 
-        // 使用带搜索的 QuickPick
-        const quickPick = vscode.window.createQuickPick();
-        quickPick.items = items;
-        quickPick.placeholder = '输入关键词搜索对话（支持搜索机器人）...';
+        const quickPick = vscode.window.createQuickPick<ChatQuickPickItem>();
+        quickPick.items = baseItems;
+        quickPick.title = '选择 Telegram 对话';
+        quickPick.placeholder = '输入至少 2 个字符搜索对话或机器人';
         quickPick.matchOnDescription = true;
         quickPick.matchOnDetail = true;
+        quickPick.ignoreFocusOut = true;
 
-        // 全局搜索
-        let searchTimeout: NodeJS.Timeout | undefined;
-        quickPick.onDidChangeValue(async (value) => {
-            if (searchTimeout) clearTimeout(searchTimeout);
+        let searchTimeout: ReturnType<typeof setTimeout> | undefined;
+        let searchSerial = 0;
+        let disposed = false;
+        let accepted = false;
+        let selectionCancelled = false;
+        let promiseSettled = false;
 
-            if (value.length >= 2) {
+        return new Promise((resolve) => {
+            const resolveOnce = (value: { id: string; name: string } | undefined) => {
+                if (promiseSettled) return;
+                promiseSettled = true;
+                resolve(value);
+            };
+
+            quickPick.onDidChangeValue((value) => {
+                if (accepted) return;
+                searchSerial += 1;
+                const serial = searchSerial;
+                if (searchTimeout) clearTimeout(searchTimeout);
+
+                const query = value.trim();
+                if (query.length < 2) {
+                    quickPick.items = baseItems;
+                    quickPick.busy = false;
+                    return;
+                }
+
                 searchTimeout = setTimeout(async () => {
+                    if (disposed || serial !== searchSerial) return;
                     quickPick.busy = true;
-                    const searchResults = await this.telegramService.searchDialogs(value);
+                    const results = await this.telegramService.searchDialogs(query);
+                    if (disposed || serial !== searchSerial) return;
 
-                    const allItems = [
-                        ...items,
-                        ...searchResults
-                            .filter(d => !items.some(i => i.chatId === d.id))
-                            .map(d => ({
-                                label: `🔍 ${d.name}`,
-                                description: '搜索结果',
-                                detail: `ID: ${d.id}`,
-                                chatId: d.id,
-                            }))
-                    ];
-                    quickPick.items = allItems;
+                    const localIds = new Set(baseItems.map((item) => item.chatId));
+                    const searchItems: ChatQuickPickItem[] = results
+                        .filter((dialog) => !localIds.has(dialog.id))
+                        .map((dialog) => ({
+                            label: `$(search) ${dialog.name}`,
+                            description: '搜索结果',
+                            detail: '点击打开对话',
+                            chatId: dialog.id,
+                            chatName: dialog.name,
+                        }));
+                    quickPick.items = [...baseItems, ...searchItems];
                     quickPick.busy = false;
                 }, 500);
-            }
-        });
+            });
 
-        quickPick.onDidAccept(async () => {
-            const selected = quickPick.selectedItems[0] as any;
-            if (selected) {
+            quickPick.onDidAccept(async () => {
+                if (accepted) return;
+                const selected = quickPick.selectedItems[0];
+                if (!selected) return;
+
+                accepted = true;
+                quickPick.busy = true;
+                const loaded = await this.telegramService.loadMessagesForChat(selected.chatId);
+                if (selectionCancelled) return;
+
+                quickPick.busy = false;
+                if (!loaded) {
+                    vscode.window.showErrorMessage(`无法加载对话“${selected.chatName}”，请稍后重试。`);
+                    resolveOnce(undefined);
+                    quickPick.hide();
+                    return;
+                }
+
                 this.currentChatId = selected.chatId;
-                this.currentChatName = selected.label.replace('🔍 ', '');
-                this.telegramService.markAsRead(selected.chatId);
-
-                // 按需加载该对话的消息
-                await this.telegramService.loadMessagesForChat(selected.chatId);
-
+                this.currentChatName = selected.chatName;
                 this.updateChatDisplay();
                 this.updateMessageDisplay();
-            }
-            quickPick.hide();
-        });
+                resolveOnce({ id: selected.chatId, name: selected.chatName });
+                quickPick.hide();
+            });
 
-        quickPick.onDidHide(() => {
-            quickPick.dispose();
-            if (searchTimeout) clearTimeout(searchTimeout);
-        });
+            quickPick.onDidHide(() => {
+                disposed = true;
+                if (searchTimeout) clearTimeout(searchTimeout);
+                quickPick.dispose();
 
-        quickPick.show();
+                if (accepted && !promiseSettled) {
+                    selectionCancelled = true;
+                    resolveOnce(undefined);
+                } else if (!accepted) {
+                    resolveOnce(undefined);
+                }
+            });
+
+            quickPick.show();
+        });
     }
 
-    /**
-     * 显示历史消息面板 (公共方法)
-     */
     async showHistoryPanel(): Promise<void> {
-        if (!this.currentChatId) {
-            vscode.window.showWarningMessage('请先选择对话');
+        const chatId = this.currentChatId;
+        const chatName = this.currentChatName;
+        if (!chatId) {
+            vscode.window.showWarningMessage('请先选择对话。');
             return;
         }
 
-        const messages = this.telegramService.getMessages()
-            .filter(m => m.chatId === this.currentChatId)
-            .sort((a, b) => new Date(a.date).getTime() - new Date(b.date).getTime());
-
-        // 根据ID去重
-        const uniqueMessages = messages.filter((msg, index, self) =>
-            index === self.findIndex(m => m.id === msg.id)
-        ).slice(-30);
-
-        // 使用 QuickPick 展示历史
-        const items = uniqueMessages.map(msg => {
-            const time = new Date(msg.date).toLocaleTimeString('zh-CN', {
-                hour: '2-digit',
-                minute: '2-digit'
-            });
-            const sender = msg.isOutgoing ? '我' : msg.senderName;
-            const icon = msg.isOutgoing ? '$(​check)' : '$(​arrow-right)';
-
-            return {
-                label: `${icon} [${time}] ${sender}`,
-                description: msg.text,
-            };
-        });
-
         const quickPick = vscode.window.createQuickPick();
-        quickPick.items = items;
-        quickPick.title = `${this.currentChatName} - 消息历史`;
-        quickPick.placeholder = '消息历史（只读），按 Escape 关闭';
+        quickPick.title = `${chatName} · 最近消息`;
+        quickPick.placeholder = '显示最近 200 条已缓存消息，可加载更早消息';
         quickPick.canSelectMany = false;
 
-        // 添加回复按钮
-        quickPick.buttons = [
-            {
-                iconPath: new vscode.ThemeIcon('reply'),
-                tooltip: '回复消息',
-            }
-        ];
+        const replyButton = { iconPath: new vscode.ThemeIcon('reply'), tooltip: '回复消息' };
+        const olderButton = { iconPath: new vscode.ThemeIcon('history'), tooltip: '加载更早消息' };
+        quickPick.buttons = [replyButton, olderButton];
+        let loadingOlder = false;
 
-        quickPick.onDidTriggerButton((btn) => {
-            quickPick.hide();
-            this.showReplyInput();
+        const updateItems = () => {
+            const messages = this.telegramService.getMessages()
+                .filter((message) => message.chatId === chatId)
+                .sort((a, b) => a.date.getTime() - b.date.getTime());
+            const uniqueMessages = messages.filter((message, index, all) =>
+                index === all.findIndex((item) => item.id === message.id),
+            );
+
+            if (uniqueMessages.length === 0) {
+                quickPick.items = [{ label: '$(info) 暂无消息', description: '该对话暂时没有可显示的文字或媒体消息' }];
+                return;
+            }
+
+            quickPick.items = uniqueMessages.slice(-200).map((message) => {
+                const time = new Intl.DateTimeFormat('zh-CN', {
+                    hour: '2-digit',
+                    minute: '2-digit',
+                }).format(message.date);
+                const sender = message.isOutgoing ? '我' : message.senderName;
+                const icon = message.isOutgoing ? '$(check)' : '$(arrow-right)';
+                return {
+                    label: `${icon} [${time}] ${sender}`,
+                    description: this.truncate(this.singleLine(message.text), 100),
+                    detail: message.text,
+                };
+            });
+        };
+
+        updateItems();
+        quickPick.onDidTriggerButton(async (button) => {
+            if (button === replyButton) {
+                quickPick.hide();
+                await this.showReplyInput();
+                return;
+            }
+
+            if (button === olderButton) {
+                if (loadingOlder) return;
+                loadingOlder = true;
+                quickPick.busy = true;
+                const loaded = await this.telegramService.loadOlderMessagesForChat(chatId);
+                quickPick.busy = false;
+                loadingOlder = false;
+                if (!loaded) {
+                    vscode.window.showErrorMessage('加载更早消息失败，请检查网络后重试。');
+                    return;
+                }
+                updateItems();
+            }
         });
 
         quickPick.onDidHide(() => quickPick.dispose());
         quickPick.show();
     }
 
-    /**
-     * 显示回复输入框 (公共方法)
-     */
     async showReplyInput(): Promise<void> {
-        if (!this.currentChatId) {
-            vscode.window.showWarningMessage('请先选择对话');
+        if (!this.currentChatId || !this.telegramService.isConnected()) {
+            vscode.window.showWarningMessage('请先登录并选择对话。');
             return;
         }
 
         const text = await vscode.window.showInputBox({
             prompt: `回复给 ${this.currentChatName}`,
-            placeHolder: '输入消息内容...',
+            placeHolder: '输入消息内容（最多 4096 个字符）...',
+            ignoreFocusOut: true,
+            validateInput: (value) => {
+                const length = Array.from(value.trim()).length;
+                if (!length) return '消息内容不能为空';
+                return length > 4096 ? '消息不能超过 4096 个字符' : undefined;
+            },
         });
 
-        if (text && text.trim()) {
-            const success = await this.telegramService.sendMessage(this.currentChatId, text.trim());
-            if (success) {
-                vscode.window.setStatusBarMessage('$(check) 消息已发送', 2000);
-            } else {
-                vscode.window.showErrorMessage('发送失败');
-            }
+        if (text === undefined) return;
+        const success = await this.telegramService.sendMessage(this.currentChatId, text);
+        if (success) {
+            vscode.window.setStatusBarMessage('$(check) 消息已发送', 2000);
+        } else {
+            vscode.window.showErrorMessage('消息发送失败，请检查连接后重试。');
         }
     }
 
-    /**
-     * 设置当前对话 (公共方法)
-     */
     setCurrentChat(chatId: string, chatName: string): void {
         this.currentChatId = chatId;
         this.currentChatName = chatName;
@@ -248,44 +273,37 @@ export class StatusBarMessenger {
         this.updateMessageDisplay();
     }
 
-    /**
-     * 获取当前对话信息 (公共方法)
-     */
-    getCurrentChat(): { id: string; name: string } | undefined {
-        if (this.currentChatId && this.currentChatName) {
-            return { id: this.currentChatId, name: this.currentChatName };
-        }
-        return undefined;
-    }
-
-    /**
-     * 显示未连接状态
-     */
     showNotConnected(): void {
         this.chatNameItem.text = '$(comment-discussion) 点击登录';
+        this.chatNameItem.tooltip = '登录 Telegram';
         this.messageItem.text = '';
+        this.messageItem.tooltip = undefined;
+        this.chatNameItem.show();
+        this.messageItem.hide();
+        this.replyItem.hide();
+        this.hideItem.hide();
     }
 
-    /**
-     * 显示已连接但未选择对话状态
-     */
     showSelectChat(): void {
         this.chatNameItem.text = '$(comment-discussion) 选择对话';
+        this.chatNameItem.tooltip = '点击选择 Telegram 对话';
         this.messageItem.text = '← 点击选择对话';
+        this.messageItem.tooltip = '点击对话名称选择聊天';
+        this.chatNameItem.show();
+        this.messageItem.show();
+        this.replyItem.hide();
+        this.hideItem.hide();
     }
 
-    /**
-     * 重置状态
-     */
     reset(): void {
         this.currentChatId = undefined;
         this.currentChatName = '';
+        this.isHidden = false;
+        this.hideItem.text = '$(eye)';
+        this.hideItem.tooltip = '隐藏消息内容';
         this.showNotConnected();
     }
 
-    /**
-     * 切换隐藏/显示消息内容
-     */
     toggleHide(): void {
         this.isHidden = !this.isHidden;
         this.hideItem.text = this.isHidden ? '$(eye-closed)' : '$(eye)';
@@ -293,94 +311,105 @@ export class StatusBarMessenger {
         this.updateMessageDisplay();
     }
 
-    /**
-     * 更新对话名显示
-     */
     private updateChatDisplay(): void {
         if (this.currentChatName) {
             const unread = this.telegramService.getUnreadCount();
-            const badge = unread > 0 ? ` (${unread})` : '';
-            this.chatNameItem.text = `$(comment-discussion) ${this.truncate(this.currentChatName, 10)}${badge}`;
+            const badge = unread > 0 ? `（${unread} 条未读）` : '';
+            this.chatNameItem.text = `$(comment-discussion) ${this.truncate(this.currentChatName, 14)}${badge}`;
+            this.chatNameItem.tooltip = `${this.currentChatName} · 点击切换对话`;
         } else {
             this.chatNameItem.text = '$(comment-discussion) 选择对话';
+            this.chatNameItem.tooltip = '点击选择 Telegram 对话';
         }
+        this.updateActionVisibility();
     }
 
-    /**
-     * 更新消息显示
-     */
     private updateMessageDisplay(): void {
         if (!this.currentChatId) {
-            this.messageItem.text = '← 点击选择对话';
+            this.showSelectChat();
             return;
         }
 
-        // 隐藏模式只显示提示
+        this.updateActionVisibility();
         if (this.isHidden) {
             this.messageItem.text = '$(eye-closed) 消息已隐藏';
-            this.messageItem.tooltip = '点击眼睛图标显示消息';
+            this.messageItem.tooltip = '点击眼睛图标显示消息内容';
+            this.updateChatDisplay();
             return;
         }
 
         const messages = this.telegramService.getMessages()
-            .filter(m => m.chatId === this.currentChatId)
-            .sort((a, b) => new Date(b.date).getTime() - new Date(a.date).getTime());
-
-        // 去重
-        const uniqueMessages = messages.filter((msg, index, self) =>
-            index === self.findIndex(m => m.id === msg.id)
+            .filter((message) => message.chatId === this.currentChatId)
+            .sort((a, b) => b.date.getTime() - a.date.getTime());
+        const uniqueMessages = messages.filter((message, index, all) =>
+            index === all.findIndex((item) => item.id === message.id),
         );
 
-        if (uniqueMessages.length > 0) {
+        if (uniqueMessages.length === 0) {
+            this.messageItem.text = '$(info) 暂无消息';
+            this.messageItem.tooltip = '该对话暂无可显示消息';
+        } else {
             const latest = uniqueMessages[0];
             const sender = latest.isOutgoing ? '我' : latest.senderName;
-            const preview = this.truncate(latest.text, 30);
+            const preview = this.truncate(this.singleLine(latest.text), 36);
             const icon = latest.isOutgoing ? '$(check)' : '$(arrow-right)';
-
             this.messageItem.text = `${icon} ${sender}: ${preview}`;
 
-            // 合并最近的连续消息（最多5条）显示在tooltip
             const recentMessages = uniqueMessages
                 .slice(0, 5)
                 .reverse()
-                .map(m => {
-                    const s = m.isOutgoing ? '我' : m.senderName;
-                    return `${s}: ${m.text}`;
-                })
+                .map((message) => `${message.isOutgoing ? '我' : message.senderName}: ${message.text}`)
                 .join('\n');
-
-            this.messageItem.tooltip = `${recentMessages}\n\n点击查看完整历史`;
-        } else {
-            this.messageItem.text = '$(info) 暂无消息';
+            this.messageItem.tooltip = `${recentMessages}\n\n点击查看消息历史`;
         }
 
-        // 同时更新对话显示（可能有新未读）
         this.updateChatDisplay();
     }
 
-    /**
-     * 截断文本
-     */
-    private truncate(text: string, maxLen: number): string {
-        if (text.length <= maxLen) return text;
-        return text.slice(0, maxLen) + '...';
+    private updateActionVisibility(): void {
+        const canInteract = this.telegramService.isConnected() && !!this.currentChatId;
+        if (canInteract) {
+            this.messageItem.show();
+            this.replyItem.show();
+            this.hideItem.show();
+        } else if (this.telegramService.isConnected()) {
+            this.messageItem.show();
+            this.replyItem.hide();
+            this.hideItem.hide();
+        } else {
+            this.messageItem.hide();
+            this.replyItem.hide();
+            this.hideItem.hide();
+        }
     }
 
-    /**
-     * 初始化显示
-     */
+    private truncate(text: string, maxLen: number): string {
+        const characters = Array.from(text);
+        return characters.length <= maxLen ? text : `${characters.slice(0, maxLen).join('')}...`;
+    }
+
+    private singleLine(text: string): string {
+        return text.replace(/\s+/g, ' ').trim();
+    }
+
     init(): void {
+        if (!this.telegramService.isConnected()) {
+            this.showNotConnected();
+            return;
+        }
+        if (!this.currentChatId) {
+            this.showSelectChat();
+            return;
+        }
         this.updateChatDisplay();
         this.updateMessageDisplay();
     }
 
-    /**
-     * 销毁
-     */
     dispose(): void {
         this.chatNameItem.dispose();
         this.messageItem.dispose();
         this.replyItem.dispose();
+        this.hideItem.dispose();
         StatusBarMessenger.instance = undefined;
     }
 }

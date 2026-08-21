@@ -1,0 +1,11 @@
+.git/**
+.github/**
+.vscode/**
+src/**
+node_modules/**
+dist/**/*.map
+*.ts
+esbuild.mjs
+tsconfig.json
+package-lock.json
+.DS_Store

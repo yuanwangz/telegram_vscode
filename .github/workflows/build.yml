@@ -9,53 +9,67 @@ on:
   workflow_dispatch:
     inputs:
       create_release:
-        description: '创建Release'
+        description: '创建 Release'
         required: false
-        default: 'false'
+        default: false
         type: boolean
 
 jobs:
   build:
     runs-on: ubuntu-latest
-    
     permissions:
-      contents: write
-    
+      contents: read
+
     steps:
       - name: Checkout
         uses: actions/checkout@v4
-      
+
       - name: Setup Node.js
         uses: actions/setup-node@v4
         with:
           node-version: '20'
-          cache: 'npm'
-      
+          cache: npm
+
       - name: Install dependencies
         run: npm ci
-      
-      - name: Install vsce
-        run: npm install -g @vscode/vsce
-      
+
+      - name: Type check
+        run: npm run typecheck
+
       - name: Compile
         run: npm run compile
-      
+
       - name: Package extension
-        run: vsce package --out telegram-vscode.vsix
-      
+        run: npm run package -- --out telegram-vscode.vsix
+
       - name: Upload artifact
         uses: actions/upload-artifact@v4
         with:
-          name: telegram-vscode.vsix
+          name: telegram-vscode-package
           path: telegram-vscode.vsix
-      
+
+  release:
+    if: ${{ startsWith(github.ref, 'refs/tags/') || (github.event_name == 'workflow_dispatch' && inputs.create_release == true) }}
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Download package
+        uses: actions/download-artifact@v4
+        with:
+          name: telegram-vscode-package
+
       - name: Get version
         id: version
-        run: echo "VERSION=$(node -p "require('./package.json').version")" >> $GITHUB_OUTPUT
-      
+        run: echo "VERSION=$(node -p \"require('./package.json').version\")" >> "$GITHUB_OUTPUT"
+
       - name: Create Release
-        if: startsWith(github.ref, 'refs/tags/') || inputs.create_release == 'true'
-        uses: softprops/action-gh-release@v1
+        uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ startsWith(github.ref, 'refs/tags/') && github.ref_name || format('v{0}', steps.version.outputs.VERSION) }}
           name: Release ${{ startsWith(github.ref, 'refs/tags/') && github.ref_name || format('v{0}', steps.version.outputs.VERSION) }}

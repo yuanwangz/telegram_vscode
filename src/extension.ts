@@ -6,123 +6,130 @@ import * as vscode from 'vscode';
 import { TelegramService } from './services/telegramService';
 import { StatusBarMessenger } from './views/statusBarMessenger';
 
-// 全局服务实例
 let telegramService: TelegramService | undefined;
 let statusBarMessenger: StatusBarMessenger | undefined;
 
-// 存储键名
 const LAST_CHAT_ID_KEY = 'telegram-last-chat-id';
 const LAST_CHAT_NAME_KEY = 'telegram-last-chat-name';
 
-// 日志输出通道
 let outputChannel: vscode.OutputChannel;
 
+function formatTimestamp(date: Date = new Date()): string {
+    const parts = new Intl.DateTimeFormat('en-CA', {
+        timeZone: 'Asia/Shanghai',
+        year: 'numeric',
+        month: '2-digit',
+        day: '2-digit',
+        hour: '2-digit',
+        minute: '2-digit',
+        second: '2-digit',
+        hourCycle: 'h23',
+    }).formatToParts(date);
+    const values = Object.fromEntries(parts.map((part) => [part.type, part.value]));
+    return `${values.year}-${values.month}-${values.day} ${values.hour}:${values.minute}:${values.second}`;
+}
+
+function formatError(error: unknown): string {
+    return error instanceof Error ? error.message : String(error);
+}
+
 function log(message: string): void {
-    const timestamp = new Date().toLocaleTimeString();
-    const msg = `[${timestamp}] ${message}`;
-    console.log(msg);
+    const msg = `[${formatTimestamp()}] ${message}`;
     outputChannel?.appendLine(msg);
 }
 
-/**
- * 插件激活入口
- */
-export function activate(context: vscode.ExtensionContext) {
-    // 创建日志输出通道
+export function activate(context: vscode.ExtensionContext): void {
     outputChannel = vscode.window.createOutputChannel('Telegram');
-
+    context.subscriptions.push(outputChannel);
     log('=== Telegram Messenger 插件激活 ===');
 
-    // 初始化 Telegram 服务
     telegramService = new TelegramService(context);
-
-    // 创建状态栏（始终显示，不管是否登录）
     statusBarMessenger = StatusBarMessenger.getInstance(telegramService, context);
 
-    // 注册登录命令
     const loginCommand = vscode.commands.registerCommand('telegram.login', async () => {
         if (!telegramService) return;
+        if (telegramService.isConnected()) {
+            vscode.window.showInformationMessage('Telegram 已经连接。');
+            return;
+        }
 
         try {
             await telegramService.login();
+            if (!telegramService.isConnected()) return;
             vscode.window.showInformationMessage('Telegram 已连接');
-
-            // 登录成功后恢复上次对话
             await restoreLastChat(context);
         } catch (error) {
-            vscode.window.showErrorMessage(`连接失败: ${error}`);
+            vscode.window.showErrorMessage(`连接失败：${formatError(error)}`);
         }
     });
 
-    // 注册退出登录命令
     const logoutCommand = vscode.commands.registerCommand('telegram.logout', async () => {
         if (!telegramService) return;
 
-        await telegramService.logout();
-        statusBarMessenger?.reset();
-        vscode.window.showInformationMessage('Telegram 已断开');
+        try {
+            await telegramService.logout();
+            statusBarMessenger?.reset();
+            vscode.window.showInformationMessage('Telegram 已断开');
+        } catch (error) {
+            vscode.window.showErrorMessage(`退出登录失败：${formatError(error)}`);
+        }
     });
 
-    // 注册打开面板/选择对话命令
     const openPanelCommand = vscode.commands.registerCommand('telegram.openPanel', async () => {
         if (!telegramService?.isConnected()) {
-            // 尝试自动连接
             try {
                 await telegramService?.login();
+                if (!telegramService?.isConnected()) return;
                 await restoreLastChat(context);
-            } catch {
-                vscode.window.showWarningMessage('请先执行 Telegram: 登录');
+            } catch (error) {
+                vscode.window.showWarningMessage(`无法连接 Telegram：${formatError(error)}`);
                 return;
             }
         }
         await vscode.commands.executeCommand('telegram.selectChat');
     });
 
-    // 注册选择对话命令
-    const selectChatCmd = vscode.commands.registerCommand('telegram.selectChat', async () => {
-        // 未登录时自动执行登录
+    const selectChatCommand = vscode.commands.registerCommand('telegram.selectChat', async () => {
         if (!telegramService?.isConnected()) {
             try {
                 await telegramService?.login();
-                if (!telegramService?.isConnected()) {
-                    return; // 登录取消或失败
-                }
+                if (!telegramService?.isConnected()) return;
                 await restoreLastChat(context);
                 statusBarMessenger?.init();
             } catch (error) {
-                console.log('Login failed:', error);
+                vscode.window.showErrorMessage(`登录失败：${formatError(error)}`);
                 return;
             }
         }
-        await statusBarMessenger?.showChatPicker();
-        // 保存选中的对话
-        const chatInfo = statusBarMessenger?.getCurrentChat();
+
+        const chatInfo = await statusBarMessenger?.showChatPicker();
         if (chatInfo) {
             await context.globalState.update(LAST_CHAT_ID_KEY, chatInfo.id);
             await context.globalState.update(LAST_CHAT_NAME_KEY, chatInfo.name);
         }
     });
 
-    // 注册查看历史命令
-    const showHistoryCmd = vscode.commands.registerCommand('telegram.showHistory', async () => {
+    const showHistoryCommand = vscode.commands.registerCommand('telegram.showHistory', async () => {
         if (!telegramService?.isConnected()) {
-            vscode.window.showWarningMessage('请先登录');
+            vscode.window.showWarningMessage('请先登录 Telegram。');
             return;
         }
         await statusBarMessenger?.showHistoryPanel();
     });
 
-    // 注册回复消息命令
-    const replyCmd = vscode.commands.registerCommand('telegram.reply', async () => {
+    const replyCommand = vscode.commands.registerCommand('telegram.reply', async () => {
         if (!telegramService?.isConnected()) {
-            vscode.window.showWarningMessage('请先登录');
+            vscode.window.showWarningMessage('请先登录 Telegram。');
             return;
         }
         await statusBarMessenger?.showReplyInput();
     });
 
-    // 注册隐藏切换命令
-    const toggleHideCmd = vscode.commands.registerCommand('telegram.toggleHide', () => {
+    const toggleHideCommand = vscode.commands.registerCommand('telegram.toggleHide', () => {
+        if (!telegramService?.isConnected()) {
+            vscode.window.showWarningMessage('请先登录 Telegram。');
+            return;
+        }
         statusBarMessenger?.toggleHide();
     });
 
@@ -130,90 +137,73 @@ export function activate(context: vscode.ExtensionContext) {
         loginCommand,
         logoutCommand,
         openPanelCommand,
-        selectChatCmd,
-        showHistoryCmd,
-        replyCmd,
-        toggleHideCmd
+        selectChatCommand,
+        showHistoryCommand,
+        replyCommand,
+        toggleHideCommand,
     );
 
-    // 自动恢复登录状态
-    autoReconnect(context);
+    void autoReconnect(context);
 }
 
-/**
- * 尝试自动重连
- */
-async function autoReconnect(context: vscode.ExtensionContext) {
+async function autoReconnect(context: vscode.ExtensionContext): Promise<void> {
     log('开始自动重连检查...');
 
     if (!telegramService) {
-        log('错误: telegramService 未初始化');
+        log('错误：telegramService 未初始化');
         return;
     }
 
     try {
-        // 检查是否有保存的 session
         const savedSession = await context.secrets.get('telegram-session');
-        log(`保存的session存在: ${!!savedSession}`);
+        log(`保存的 session 存在: ${!!savedSession}`);
 
-        if (savedSession) {
-            log('尝试静默登录...');
-            await telegramService.login(true);  // 静默模式
-
-            if (telegramService.isConnected()) {
-                log('自动重连成功!');
-                // 恢复上次对话
-                await restoreLastChat(context);
-                // 刷新状态栏
-                statusBarMessenger?.init();
-            } else {
-                log('自动重连失败: 未连接');
-                statusBarMessenger?.showNotConnected();
-            }
-        } else {
-            log('无保存session,显示登录按钮');
+        if (!savedSession) {
             statusBarMessenger?.showNotConnected();
+            return;
         }
+
+        await telegramService.login(true);
+        if (!telegramService.isConnected()) {
+            log('自动重连失败：未连接');
+            statusBarMessenger?.showNotConnected();
+            return;
+        }
+
+        log('自动重连成功');
+        await restoreLastChat(context);
+        statusBarMessenger?.init();
     } catch (error) {
-        log(`自动重连错误: ${error}`);
+        log(`自动重连错误: ${formatError(error)}`);
         statusBarMessenger?.showNotConnected();
     }
 }
 
-/**
- * 恢复上次选中的对话
- */
-async function restoreLastChat(context: vscode.ExtensionContext) {
+async function restoreLastChat(context: vscode.ExtensionContext): Promise<void> {
+    if (!telegramService) return;
+
     const lastChatId = context.globalState.get<string>(LAST_CHAT_ID_KEY);
     const lastChatName = context.globalState.get<string>(LAST_CHAT_NAME_KEY);
-
     log(`恢复上次对话: ID=${lastChatId}, Name=${lastChatName}`);
 
-    if (lastChatId && lastChatName) {
-        log(`找到上次对话: ${lastChatName}`);
-
-        // 先设置当前对话
-        statusBarMessenger?.setCurrentChat(lastChatId, lastChatName);
-
-        // 然后加载该对话的消息
-        await telegramService?.loadMessagesForChat(lastChatId);
-
-        // 刷新显示
-        statusBarMessenger?.init();
-    } else {
-        log('未找到上次对话，显示选择提示');
+    if (!lastChatId || !lastChatName) {
         statusBarMessenger?.showSelectChat();
+        return;
     }
+
+    const loaded = await telegramService.loadMessagesForChat(lastChatId);
+    if (!loaded) {
+        await context.globalState.update(LAST_CHAT_ID_KEY, undefined);
+        await context.globalState.update(LAST_CHAT_NAME_KEY, undefined);
+        statusBarMessenger?.showSelectChat();
+        log(`上次对话 ${lastChatName} 已无法恢复`);
+        return;
+    }
+
+    statusBarMessenger?.setCurrentChat(lastChatId, lastChatName);
 }
 
-/**
- * 插件停用
- */
-export function deactivate() {
-    if (telegramService) {
-        telegramService.disconnect();
-    }
-    if (statusBarMessenger) {
-        statusBarMessenger.dispose();
-    }
+export async function deactivate(): Promise<void> {
+    if (telegramService) await telegramService.dispose();
+    statusBarMessenger?.dispose();
 }
